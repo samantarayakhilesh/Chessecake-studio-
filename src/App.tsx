@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Check, Copy, Plus, Search, Trash2, X } from 'lucide-react';
+import { ArrowRight, Check, Copy, LogIn, Plus, Search, Trash2, X } from 'lucide-react';
 import { AddMenuItemModal } from './components/AddMenuItemModal';
 import { CartDrawer } from './components/CartDrawer';
-import { Header } from './components/Header';
+import { AppTab, Header } from './components/Header';
+import { InventoryTab } from './components/InventoryTab';
 import { OrderHistoryModal } from './components/OrderHistoryModal';
 import { ProductModal } from './components/ProductModal';
 import { SafeImage } from './components/SafeImage';
+import { StaffAccessModal } from './components/StaffAccessModal';
+import { useAuth } from './context/AuthContext';
 import {
   BAKERY_INFO,
   CATEGORIES,
@@ -16,9 +19,26 @@ import {
   WEEKLY_SPECIALS_SCHEDULE,
 } from './data/bakeryData';
 import {
+  applyHigherDefaultInventory,
+  createCustomMenuItem,
+  createOrderInFirestore,
+  deleteOrderById,
+  fetchCustomMenuItems,
+  initializeInventoryDefaults,
+  removeCustomMenuItem,
+  restockAllLowAndOut,
+  subscribeToInventory,
+  subscribeToOrders,
+  updateOrderStatus,
+  upsertInventoryItem,
+} from './lib/bakeryService';
+import { getStockStatus, resolveItemInventory } from './lib/inventoryUtils';
+import {
   BakeryItem,
   CartItem,
+  InventoryRecord,
   MenuCategory,
+  OrderStatus,
   ProductVariant,
   SavedOrder,
   Weekday,
@@ -26,8 +46,6 @@ import {
 import { formatINR } from './utils/currency';
 
 const STORAGE_CART_KEY = 'the_cheesecake_studio_cart_v2';
-const STORAGE_ORDERS_KEY = 'the_cheesecake_studio_orders_v2';
-const STORAGE_CUSTOM_ITEMS_KEY = 'the_cheesecake_studio_custom_items_v2';
 
 function loadFromStorage<T>(key: string, fallback: T): T {
   try {
@@ -40,7 +58,9 @@ function loadFromStorage<T>(key: string, fallback: T): T {
 }
 
 export default function App() {
+  const { user, authReady, isAdmin, signInWithGoogle } = useAuth();
   const todayWeekday = useMemo(() => getTodayWeekday(), []);
+  const [activeTab, setActiveTab] = useState<AppTab>('storefront');
   const [selectedDay, setSelectedDay] = useState<Weekday>(todayWeekday);
   const [selectedCategory, setSelectedCategory] = useState<'All' | MenuCategory>('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -48,16 +68,15 @@ export default function App() {
   const [cart, setCart] = useState<CartItem[]>(() =>
     loadFromStorage<CartItem[]>(STORAGE_CART_KEY, [])
   );
-  const [savedOrders, setSavedOrders] = useState<SavedOrder[]>(() =>
-    loadFromStorage<SavedOrder[]>(STORAGE_ORDERS_KEY, [])
-  );
-  const [customItems, setCustomItems] = useState<BakeryItem[]>(() =>
-    loadFromStorage<BakeryItem[]>(STORAGE_CUSTOM_ITEMS_KEY, [])
-  );
+  const [savedOrders, setSavedOrders] = useState<SavedOrder[]>([]);
+  const [customItems, setCustomItems] = useState<BakeryItem[]>([]);
+  const [syncedInventory, setSyncedInventory] = useState<Record<string, InventoryRecord>>({});
+  const [isInventorySyncing, setIsInventorySyncing] = useState(true);
 
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isAddItemOpen, setIsAddItemOpen] = useState(false);
+  const [isStaffOpen, setIsStaffOpen] = useState(false);
   const [activeProduct, setActiveProduct] = useState<{
     item: BakeryItem;
     canOrder: boolean;
@@ -77,23 +96,51 @@ export default function App() {
   }, [cart]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_ORDERS_KEY, JSON.stringify(savedOrders));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [savedOrders]);
+    let active = true;
+    fetchCustomMenuItems()
+      .then((items) => {
+        if (active) setCustomItems(items);
+      })
+      .catch(() => {
+        if (active) showToast('Could not load studio additions right now');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        STORAGE_CUSTOM_ITEMS_KEY,
-        JSON.stringify(customItems)
-      );
-    } catch {
-      // Ignore storage quota errors
+    if (!authReady) return;
+    if (!user || !isAdmin) {
+      setSyncedInventory({});
+      setIsInventorySyncing(false);
+      setActiveTab((prev) => (prev === 'inventory' ? 'storefront' : prev));
+      return;
     }
-  }, [customItems]);
+    setIsInventorySyncing(true);
+    const unsubscribe = subscribeToInventory(
+      (records) => {
+        setSyncedInventory(records);
+        setIsInventorySyncing(false);
+      },
+      () => {
+        setIsInventorySyncing(false);
+      }
+    );
+    return unsubscribe;
+  }, [authReady, user, isAdmin]);
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      setSavedOrders([]);
+      return;
+    }
+    const unsubscribe = subscribeToOrders(user.uid, isAdmin, (orders) => {
+      setSavedOrders(orders);
+    });
+    return unsubscribe;
+  }, [authReady, user, isAdmin]);
 
   useEffect(() => {
     return () => {
@@ -112,6 +159,7 @@ export default function App() {
   const orderedCounts = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const order of savedOrders) {
+      if (order.status === 'cancelled') continue;
       for (const oi of order.items) {
         counts[oi.itemId] = (counts[oi.itemId] ?? 0) + oi.quantity;
       }
@@ -127,7 +175,50 @@ export default function App() {
     return counts;
   }, [cart, orderedCounts]);
 
+  const allMenuItems = useMemo(
+    () => [...customItems, ...MENU_CATALOG_ITEMS],
+    [customItems]
+  );
+
+  const inventoryById = useMemo(() => {
+    const map: Record<string, InventoryRecord> = {};
+    if (!isAdmin) return map;
+    for (const item of allMenuItems) {
+      map[item.id] = resolveItemInventory(item, syncedInventory, savedOrders);
+    }
+    return map;
+  }, [isAdmin, allMenuItems, syncedInventory, savedOrders]);
+
+  const syncedCount = useMemo(
+    () =>
+      isAdmin
+        ? allMenuItems.filter((item) => Boolean(syncedInventory[item.id])).length
+        : 0,
+    [isAdmin, allMenuItems, syncedInventory]
+  );
+
+  const outOrLowCount = useMemo(() => {
+    if (!isAdmin) return 0;
+    let count = 0;
+    for (const item of allMenuItems) {
+      const rec = inventoryById[item.id];
+      if (!rec) continue;
+      const status = getStockStatus(rec.stock, rec.lowStockThreshold);
+      if (status === 'low' || status === 'out') count += 1;
+    }
+    return count;
+  }, [isAdmin, allMenuItems, inventoryById]);
+
   function getRemainingForSpecial(item: BakeryItem): number | undefined {
+    if (isAdmin) {
+      const rec = inventoryById[item.id];
+      if (rec) {
+        const inCartQty = cart
+          .filter((ci) => ci.itemId === item.id)
+          .reduce((sum, ci) => sum + ci.quantity, 0);
+        return Math.max(0, rec.stock - inCartQty);
+      }
+    }
     if (typeof item.batchLimit !== 'number') return undefined;
     const reserved = reservedCounts[item.id] ?? 0;
     return Math.max(0, item.batchLimit - reserved);
@@ -140,12 +231,18 @@ export default function App() {
   ) {
     const cartKey = `${item.id}::${variant.id}`;
     const unitPrice = item.price + variant.priceDelta;
-    const maxForItem =
-      typeof item.batchLimit === 'number'
+    const effectiveInv = isAdmin ? inventoryById[item.id] : undefined;
+    const maxForItem = effectiveInv
+      ? effectiveInv.stock
+      : typeof item.batchLimit === 'number'
         ? Math.max(0, item.batchLimit - (orderedCounts[item.id] ?? 0))
         : undefined;
 
     if (typeof maxForItem === 'number') {
+      if (maxForItem <= 0) {
+        showToast(`${item.name} is currently out of stock`);
+        return;
+      }
       const currentInCart = cart
         .filter((ci) => ci.itemId === item.id)
         .reduce((sum, ci) => sum + ci.quantity, 0);
@@ -223,23 +320,120 @@ export default function App() {
     setCart((prev) => prev.filter((ci) => ci.cartKey !== cartKey));
   }
 
-  function handlePlaceOrder(order: SavedOrder) {
-    setSavedOrders((prev) => [order, ...prev]);
+  async function handlePlaceOrder(order: SavedOrder): Promise<SavedOrder> {
+    if (!user) {
+      throw new Error('Please sign in with Google to place an order.');
+    }
+    const saved = await createOrderInFirestore(order, user.uid);
     setCart([]);
+    return saved;
   }
 
-  function handleSaveCustomItem(newItem: BakeryItem) {
-    setCustomItems((prev) => [newItem, ...prev]);
+  async function handleSaveCustomItem(newItem: BakeryItem): Promise<void> {
+    if (!user || !isAdmin) {
+      throw new Error('Only studio admins can add menu items.');
+    }
+    const saved = await createCustomMenuItem(newItem, user.uid);
+    setCustomItems((prev) => [saved, ...prev]);
     setSelectedCategory('All');
-    showToast(`Added ${newItem.name} to the menu`);
+    showToast(`Added ${saved.name} to the menu`);
   }
 
-  function handleDeleteCustomItem(itemId: string) {
+  async function handleDeleteCustomItem(itemId: string): Promise<void> {
+    if (!isAdmin) return;
     const target = customItems.find((ci) => ci.id === itemId);
-    setCustomItems((prev) => prev.filter((ci) => ci.id !== itemId));
-    setCart((prev) => prev.filter((ci) => ci.itemId !== itemId));
-    if (activeProduct?.item.id === itemId) setActiveProduct(null);
-    if (target) showToast(`Removed ${target.name} from menu`);
+    try {
+      await removeCustomMenuItem(itemId);
+      setCustomItems((prev) => prev.filter((ci) => ci.id !== itemId));
+      setCart((prev) => prev.filter((ci) => ci.itemId !== itemId));
+      if (activeProduct?.item.id === itemId) setActiveProduct(null);
+      if (target) showToast(`Removed ${target.name} from menu`);
+    } catch {
+      showToast('Could not remove menu item right now');
+    }
+  }
+
+  async function handleUpdateOrderStatus(
+    orderId: string,
+    status: OrderStatus
+  ): Promise<void> {
+    await updateOrderStatus(orderId, status);
+    showToast(
+      status === 'cancelled'
+        ? 'Order cancelled · Inventory restored'
+        : `Order marked ${status}`
+    );
+  }
+
+  async function handleDeleteOrder(orderId: string): Promise<void> {
+    await deleteOrderById(orderId);
+    showToast('Order removed');
+  }
+
+  async function handleUpdateInventoryStock(
+    itemId: string,
+    stock: number,
+    initialStock: number,
+    lowStockThreshold: number
+  ): Promise<void> {
+    if (!isAdmin) return;
+    await upsertInventoryItem(itemId, stock, initialStock, lowStockThreshold);
+    const target = allMenuItems.find((i) => i.id === itemId);
+    showToast(
+      target
+        ? `${target.name} stock updated to ${stock}`
+        : `Stock updated to ${stock}`
+    );
+  }
+
+  async function handleInitializeInventory(): Promise<void> {
+    if (!isAdmin) return;
+    const created = await initializeInventoryDefaults(allMenuItems, syncedInventory);
+    showToast(
+      created > 0
+        ? `Synced ${created} items to live inventory`
+        : 'All items are already synced'
+    );
+  }
+
+  async function handleApplyHigherDefaults(): Promise<void> {
+    if (!isAdmin) return;
+    const updated = await applyHigherDefaultInventory(allMenuItems, syncedInventory);
+    showToast(
+      updated > 0
+        ? `Raised starting stock levels across ${updated} items`
+        : 'All items are already at higher amounts'
+    );
+  }
+
+  async function handleRestockLowAndOut(): Promise<void> {
+    if (!isAdmin) return;
+    const restocked = await restockAllLowAndOut(allMenuItems, syncedInventory);
+    showToast(
+      restocked > 0
+        ? `Restocked ${restocked} low / out-of-stock items`
+        : 'All items are already well stocked'
+    );
+  }
+
+  function handleSelectTab(tab: AppTab, hash?: string) {
+    if (tab === 'inventory' && !isAdmin) {
+      setActiveTab('storefront');
+      return;
+    }
+    setActiveTab(tab);
+    if (tab === 'inventory') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (!hash) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    window.setTimeout(() => {
+      const target = document.querySelector(hash);
+      if (target) target.scrollIntoView({ behavior: 'smooth' });
+    }, 40);
   }
 
   async function handleCopyAddress() {
@@ -262,10 +456,7 @@ export default function App() {
     return [...customSpecials, ...currentSchedule.items];
   }, [isViewingToday, currentSchedule.items, customItems]);
 
-  const allMenuItems = useMemo(
-    () => [...customItems, ...MENU_CATALOG_ITEMS],
-    [customItems]
-  );
+  // displayedDailySpecials already depends on allMenuItems above
 
   const filteredMenu = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -306,9 +497,30 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-[var(--color-canvas)] text-[var(--color-ink)]">
       <Header
         cartCount={totalCartCount}
+        activeTab={isAdmin ? activeTab : 'storefront'}
+        isStaff={isAdmin}
+        outOrLowCount={outOrLowCount}
+        onSelectTab={handleSelectTab}
         onOpenCart={() => setIsCartOpen(true)}
       />
 
+      {isAdmin && activeTab === 'inventory' ? (
+        <main className="flex-1 flex flex-col">
+          <InventoryTab
+            items={allMenuItems}
+            inventoryById={inventoryById}
+            syncedCount={syncedCount}
+            isSyncing={isInventorySyncing}
+            onBackToStorefront={() => handleSelectTab('storefront')}
+            onUpdateStock={handleUpdateInventoryStock}
+            onInitializeAll={handleInitializeInventory}
+            onApplyHigherDefaults={handleApplyHigherDefaults}
+            onRestockLowAndOut={handleRestockLowAndOut}
+            onOpenStaffAccess={() => setIsStaffOpen(true)}
+            onAddToCart={handleAddToCart}
+          />
+        </main>
+      ) : (
       <main className="flex-1">
         {/* Section 1: Atmospheric Editorial Hero */}
         <section className="relative w-full bg-[#18271f] text-[#f8f7f3] overflow-hidden border-b border-[#d6c096]/20">
@@ -701,14 +913,34 @@ export default function App() {
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setIsAddItemOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium tracking-[0.02em] text-[var(--color-ink)] bg-transparent border border-[var(--color-line-strong)] hover:bg-[var(--color-accent)] hover:border-[var(--color-accent)] hover:text-[#f8f7f3] rounded-[3px] transition-colors duration-200 whitespace-nowrap cursor-pointer min-h-[36px]"
-                  >
-                    <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
-                    <span>Add Menu Item</span>
-                  </button>
+                  {isAdmin ? (
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setIsHistoryOpen(true)}
+                        className="text-xs font-medium tracking-[0.02em] text-[var(--color-ink-muted)] hover:text-[var(--color-ink)] border-b border-[var(--color-line-strong)] pb-0.5 whitespace-nowrap cursor-pointer tabular-nums"
+                      >
+                        Studio Orders ({savedOrders.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsAddItemOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium tracking-[0.02em] text-[var(--color-ink)] bg-transparent border border-[var(--color-line-strong)] hover:bg-[var(--color-accent)] hover:border-[var(--color-accent)] hover:text-[#f8f7f3] rounded-[3px] transition-colors duration-200 whitespace-nowrap cursor-pointer min-h-[36px]"
+                      >
+                        <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
+                        <span>Add Menu Item</span>
+                      </button>
+                    </div>
+                  ) : !user ? (
+                    <button
+                      type="button"
+                      onClick={() => void signInWithGoogle()}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium tracking-[0.02em] text-[var(--color-ink-muted)] hover:text-[var(--color-ink)] border-b border-transparent hover:border-[var(--color-line-strong)] pb-0.5 transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <LogIn className="w-3.5 h-3.5" strokeWidth={1.75} />
+                      <span>Sign In</span>
+                    </button>
+                  ) : null}
                 </div>
               </div>
 
@@ -782,6 +1014,12 @@ export default function App() {
                         const inCartSingle = cart.find(
                           (ci) => ci.cartKey === defaultCartKey
                         );
+                        const inv = isAdmin ? inventoryById[item.id] : undefined;
+                        const invStatus = inv
+                          ? getStockStatus(inv.stock, inv.lowStockThreshold)
+                          : 'available';
+                        const isOutOfStock = Boolean(isAdmin && inv?.isSynced && invStatus === 'out');
+                        const isLowStock = Boolean(isAdmin && inv?.isSynced && invStatus === 'low');
 
                         return (
                           <div
@@ -793,7 +1031,11 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    setActiveProduct({ item, canOrder: true })
+                                    setActiveProduct({
+                                      item,
+                                      canOrder: !isOutOfStock,
+                                      remainingQty: inv?.isSynced ? inv.stock : undefined,
+                                    })
                                   }
                                   className="w-16 h-16 rounded-[3px] overflow-hidden shrink-0 bg-[var(--color-surface)] cursor-pointer mt-0.5"
                                   aria-label={`View ${item.name}`}
@@ -812,7 +1054,11 @@ export default function App() {
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      setActiveProduct({ item, canOrder: true })
+                                      setActiveProduct({
+                                        item,
+                                        canOrder: !isOutOfStock,
+                                        remainingQty: inv?.isSynced ? inv.stock : undefined,
+                                      })
                                     }
                                     className="font-display text-[18px] font-normal tracking-[-0.01em] text-[var(--color-ink)] text-left hover:opacity-75 transition-opacity cursor-pointer"
                                   >
@@ -821,6 +1067,16 @@ export default function App() {
                                   {item.weight && !hasMultipleVariants && (
                                     <span className="text-[11px] text-[var(--color-ink-muted)]">
                                       · {item.weight}
+                                    </span>
+                                  )}
+                                  {isOutOfStock && (
+                                    <span className="text-[11px] font-semibold text-[var(--color-danger)]">
+                                      · Out of stock
+                                    </span>
+                                  )}
+                                  {isLowStock && inv && (
+                                    <span className="text-[11px] font-medium text-[var(--color-wheat)] tabular-nums">
+                                      · Only {inv.stock} left
                                     </span>
                                   )}
                                 </div>
@@ -843,20 +1099,25 @@ export default function App() {
                                       <button
                                         key={variant.id}
                                         type="button"
+                                        disabled={isOutOfStock}
                                         onClick={() =>
                                           handleAddToCart(item, variant, 1)
                                         }
-                                        className={`inline-flex items-center justify-between gap-2.5 px-2.5 py-1.5 text-[11.5px] font-medium rounded-[3px] border transition-colors whitespace-nowrap cursor-pointer min-h-[30px] tabular-nums ${
-                                          vInCart
-                                            ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-[#f8f7f3] hover:bg-[var(--color-accent-hover)]'
-                                            : 'border-[var(--color-line-strong)] bg-transparent text-[var(--color-ink)] hover:border-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[#f8f7f3]'
+                                        className={`inline-flex items-center justify-between gap-2.5 px-2.5 py-1.5 text-[11.5px] font-medium rounded-[3px] border transition-colors whitespace-nowrap min-h-[30px] tabular-nums ${
+                                          isOutOfStock
+                                            ? 'border-[var(--color-line)] text-[var(--color-ink-muted)] opacity-50 cursor-not-allowed'
+                                            : vInCart
+                                              ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-[#f8f7f3] hover:bg-[var(--color-accent-hover)] cursor-pointer'
+                                              : 'border-[var(--color-line-strong)] bg-transparent text-[var(--color-ink)] hover:border-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[#f8f7f3] cursor-pointer'
                                         }`}
                                       >
                                         <span>{variant.label}</span>
                                         <span className="font-semibold">
                                           {formatINR(vPrice)}
                                         </span>
-                                        {vInCart ? (
+                                        {isOutOfStock ? (
+                                          <span className="opacity-80">Out</span>
+                                        ) : vInCart ? (
                                           <span className="opacity-90">
                                             ({vInCart.quantity})
                                           </span>
@@ -877,16 +1138,21 @@ export default function App() {
                                   </span>
                                   <button
                                     type="button"
+                                    disabled={isOutOfStock}
                                     onClick={() =>
                                       handleAddToCart(item, item.variants[0], 1)
                                     }
-                                    className={`inline-flex items-center gap-1 px-3 py-1.5 text-[11.5px] font-medium tracking-[0.02em] rounded-[3px] border transition-colors whitespace-nowrap cursor-pointer min-h-[32px] ${
-                                      inCartSingle
-                                        ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-[#f8f7f3] hover:bg-[var(--color-accent-hover)]'
-                                        : 'border-[var(--color-line-strong)] bg-transparent text-[var(--color-ink)] hover:border-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[#f8f7f3]'
+                                    className={`inline-flex items-center gap-1 px-3 py-1.5 text-[11.5px] font-medium tracking-[0.02em] rounded-[3px] border transition-colors whitespace-nowrap min-h-[32px] ${
+                                      isOutOfStock
+                                        ? 'border-[var(--color-line)] text-[var(--color-ink-muted)] opacity-50 cursor-not-allowed'
+                                        : inCartSingle
+                                          ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-[#f8f7f3] hover:bg-[var(--color-accent-hover)] cursor-pointer'
+                                          : 'border-[var(--color-line-strong)] bg-transparent text-[var(--color-ink)] hover:border-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[#f8f7f3] cursor-pointer'
                                     }`}
                                   >
-                                    {inCartSingle ? (
+                                    {isOutOfStock ? (
+                                      <span>Out of Stock</span>
+                                    ) : inCartSingle ? (
                                       <span className="tabular-nums">
                                         In Bag ({inCartSingle.quantity}) +
                                       </span>
@@ -900,10 +1166,10 @@ export default function App() {
                                 </>
                               )}
 
-                              {item.isCustom && (
+                              {isAdmin && item.isCustom && (
                                 <button
                                   type="button"
-                                  onClick={() => handleDeleteCustomItem(item.id)}
+                                  onClick={() => void handleDeleteCustomItem(item.id)}
                                   className="inline-flex items-center gap-1 text-[11px] text-[var(--color-ink-muted)] hover:text-[var(--color-danger)] transition-colors cursor-pointer pt-0.5"
                                   aria-label={`Remove ${item.name} from menu`}
                                 >
@@ -1022,20 +1288,20 @@ export default function App() {
                 >
                   Open Order Bag ({totalCartCount})
                 </button>
-                {savedOrders.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setIsHistoryOpen(true)}
-                    className="text-xs font-medium text-[var(--color-ink-muted)] hover:text-[var(--color-ink)] border-b border-[var(--color-line-strong)] pb-0.5 cursor-pointer whitespace-nowrap"
-                  >
-                    My Orders ({savedOrders.length})
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setIsHistoryOpen(true)}
+                  className="text-xs font-medium text-[var(--color-ink-muted)] hover:text-[var(--color-ink)] border-b border-[var(--color-line-strong)] pb-0.5 cursor-pointer whitespace-nowrap tabular-nums"
+                >
+                  {isAdmin ? 'Studio Orders' : 'My Orders'}
+                  {user && savedOrders.length > 0 ? ` (${savedOrders.length})` : ''}
+                </button>
               </div>
             </div>
           </div>
         </section>
       </main>
+      )}
 
       {/* Calm editorial footer */}
       <footer className="bg-[var(--color-canvas)] border-t border-[var(--color-line)]">
@@ -1051,18 +1317,35 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-6">
-            <a href="#specials" className="hover:text-[var(--color-ink)] transition-colors">
+            <button
+              type="button"
+              onClick={() => handleSelectTab('storefront', '#specials')}
+              className="hover:text-[var(--color-ink)] transition-colors cursor-pointer"
+            >
               Daily Specials
-            </a>
-            <a href="#menu" className="hover:text-[var(--color-ink)] transition-colors">
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectTab('storefront', '#menu')}
+              className="hover:text-[var(--color-ink)] transition-colors cursor-pointer"
+            >
               Menu
-            </a>
+            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => handleSelectTab('inventory')}
+                className="hover:text-[var(--color-ink)] transition-colors cursor-pointer"
+              >
+                Inventory
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setIsHistoryOpen(true)}
               className="hover:text-[var(--color-ink)] transition-colors cursor-pointer"
             >
-              My Orders
+              {isAdmin ? 'Studio Orders' : 'My Orders'}
             </button>
           </div>
         </div>
@@ -1092,6 +1375,9 @@ export default function App() {
         isOpen={isHistoryOpen}
         orders={savedOrders}
         onClose={() => setIsHistoryOpen(false)}
+        onUpdateStatus={handleUpdateOrderStatus}
+        onDeleteOrder={handleDeleteOrder}
+        onOpenStaffAccess={() => setIsStaffOpen(true)}
       />
 
       <AddMenuItemModal
@@ -1099,6 +1385,12 @@ export default function App() {
         todayWeekday={todayWeekday}
         onClose={() => setIsAddItemOpen(false)}
         onSaveItem={handleSaveCustomItem}
+      />
+
+      <StaffAccessModal
+        isOpen={isStaffOpen}
+        onClose={() => setIsStaffOpen(false)}
+        onNotify={showToast}
       />
 
       {/* Subtle toast confirmation */}

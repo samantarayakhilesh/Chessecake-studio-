@@ -1,0 +1,329 @@
+{
+  "entities": {
+    "MenuItem": {
+      "title": "MenuItem",
+      "description": "Custom dessert or bakery item created by the studio owner and displayed in the public menu and daily specials.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Display name of the menu item."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "No Bake Cheesecake",
+            "Burnt Basque",
+            "Brownies",
+            "Tiramisu",
+            "Tres Leches",
+            "Cookie Tins",
+            "Arabian Kunafa",
+            "Add-Ons"
+          ],
+          "description": "Menu category."
+        },
+        "price": {
+          "type": "number",
+          "description": "Base price in Indian Rupees (INR), strictly positive."
+        },
+        "weight": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Optional serving size or weight label."
+        },
+        "shortDescription": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 220,
+          "description": "Brief menu summary."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 800,
+          "description": "Detailed tasting notes."
+        },
+        "image": {
+          "type": "string",
+          "maxLength": 500,
+          "pattern": "^https://.+",
+          "description": "Optional HTTPS image URL."
+        },
+        "ingredients": {
+          "type": "array",
+          "description": "Bounded list of up to 20 ingredient names."
+        },
+        "allergens": {
+          "type": "array",
+          "description": "Bounded list of up to 10 allergen names."
+        },
+        "dietary": {
+          "type": "array",
+          "description": "Bounded list of up to 5 dietary labels."
+        },
+        "bakeTime": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Ready or chilled time text."
+        },
+        "isDailySpecial": {
+          "type": "boolean",
+          "description": "Whether featured in today's daily specials."
+        },
+        "batchLimit": {
+          "type": "number",
+          "description": "Optional daily batch count limit."
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the studio admin who created the item."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "name",
+        "category",
+        "price",
+        "shortDescription",
+        "description",
+        "ingredients",
+        "allergens",
+        "dietary",
+        "bakeTime",
+        "isDailySpecial",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer online order for counter pickup or local delivery, containing isolated PII accessible only to the owning customer and verified studio admin.",
+      "type": "object",
+      "properties": {
+        "orderNumber": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24,
+          "pattern": "^TCS-[0-9]{4,8}$",
+          "description": "Unique human-readable order code."
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the authenticated customer who placed the order."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "preparing", "ready", "completed", "cancelled"],
+          "description": "Current fulfillment lifecycle state."
+        },
+        "fulfillment": {
+          "type": "string",
+          "enum": ["pickup", "delivery"],
+          "description": "Pickup or local delivery."
+        },
+        "timeSlot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Scheduled pickup or delivery window."
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Customer full name."
+        },
+        "customerEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 150,
+          "description": "Customer email address."
+        },
+        "customerPhone": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 25,
+          "description": "Customer phone number."
+        },
+        "deliveryAddress": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Delivery street address when fulfillment is delivery."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional order or gift message notes."
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["pay_at_counter", "card_on_pickup"],
+          "description": "Payment method selected."
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list of 1 to 30 ordered cart line items."
+        },
+        "subtotal": {
+          "type": "number",
+          "description": "Order subtotal in INR."
+        },
+        "deliveryFee": {
+          "type": "number",
+          "description": "Local delivery charge in INR."
+        },
+        "tax": {
+          "type": "number",
+          "description": "Tax amount in INR."
+        },
+        "total": {
+          "type": "number",
+          "description": "Total amount due in INR."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when order was placed."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when order status last changed."
+        }
+      },
+      "required": [
+        "orderNumber",
+        "userId",
+        "status",
+        "fulfillment",
+        "timeSlot",
+        "customerName",
+        "customerEmail",
+        "customerPhone",
+        "paymentMethod",
+        "items",
+        "subtotal",
+        "deliveryFee",
+        "tax",
+        "total",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Explicit trusted admin UID marker.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 150
+        }
+      },
+      "required": ["email"]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "Live stock count and par level for a menu item, accessible strictly to verified studio staff.",
+      "type": "object",
+      "properties": {
+        "stock": {
+          "type": "number",
+          "description": "Current remaining quantity in stock (>= 0)."
+        },
+        "initialStock": {
+          "type": "number",
+          "description": "Starting / par daily quantity (>= 1)."
+        },
+        "lowStockThreshold": {
+          "type": "number",
+          "description": "Quantity at or below which the item is flagged as decreasing/low stock."
+        },
+        "lastOrderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional ID of the order that last adjusted this stock count."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last stock change."
+        }
+      },
+      "required": ["stock", "initialStock", "lowStockThreshold", "updatedAt"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Google email granted studio staff access (inventory, orders, menu management). Managed strictly by the owner.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 150
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "addedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "name", "addedBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/menuItems/{itemId}": {
+      "schema": { "$ref": "MenuItem" },
+      "description": "Custom studio menu items readable publicly and writable only by verified admins."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "Order" },
+      "description": "Customer online orders readable only by the owning customer or verified admins."
+    },
+    "/inventory/{itemId}": {
+      "schema": { "$ref": "InventoryItem" },
+      "description": "Staff-only stock baseline per menu item; only verified admins can read or write."
+    },
+    "/staffEmails/{staffEmail}": {
+      "schema": { "$ref": "StaffMember" },
+      "description": "Owner-managed whitelist of Google emails granted staff access."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "AdminRecord" },
+      "description": "Admin role records managed outside the client."
+    }
+  }
+}

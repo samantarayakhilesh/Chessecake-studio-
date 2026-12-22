@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Minus, Plus, Trash2, X } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, LogIn, Minus, Plus, Trash2, X } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { BAKERY_INFO, PICKUP_SLOTS } from '../data/bakeryData';
 import { CartItem, FulfillmentMethod, SavedOrder } from '../types/bakery';
 import { formatINR } from '../utils/currency';
@@ -11,7 +12,7 @@ interface CartDrawerProps {
   onClose: () => void;
   onUpdateQuantity: (cartKey: string, nextQty: number) => void;
   onRemoveItem: (cartKey: string) => void;
-  onPlaceOrder: (order: SavedOrder) => void;
+  onPlaceOrder: (order: SavedOrder) => Promise<SavedOrder>;
   onOpenHistory: () => void;
   historyCount: number;
 }
@@ -28,6 +29,7 @@ export function CartDrawer({
   onOpenHistory,
   historyCount,
 }: CartDrawerProps) {
+  const { user, signInWithGoogle, authError } = useAuth();
   const [step, setStep] = useState<DrawerStep>('bag');
   const [fulfillment, setFulfillment] = useState<FulfillmentMethod>('pickup');
   const [timeSlot, setTimeSlot] = useState<string>(PICKUP_SLOTS[0].label);
@@ -39,8 +41,16 @@ export function CartDrawer({
   const [paymentMethod, setPaymentMethod] = useState<'pay_at_counter' | 'card_on_pickup'>(
     'pay_at_counter'
   );
+  const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<SavedOrder | null>(null);
+
+  useEffect(() => {
+    if (user) {
+      if (!customerName && user.displayName) setCustomerName(user.displayName);
+      if (!customerEmail && user.email) setCustomerEmail(user.email);
+    }
+  }, [user, customerName, customerEmail]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -62,7 +72,6 @@ export function CartDrawer({
       setConfirmedOrder(null);
     }
     if (!isOpen && step === 'confirmation') {
-      // Reset back to bag after closing confirmation
       const timer = window.setTimeout(() => {
         setStep('bag');
         setConfirmedOrder(null);
@@ -86,30 +95,35 @@ export function CartDrawer({
     BAKERY_INFO.freeDeliveryThreshold - subtotal
   );
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setErrorMsg(null);
 
+    if (!user) {
+      setErrorMsg('Please sign in with Google to place and track your order.');
+      return;
+    }
     if (!customerName.trim()) {
       setErrorMsg('Please enter your name for the order.');
       return;
     }
-    if (!customerEmail.trim() || !customerEmail.includes('@')) {
+    if (!customerEmail.trim() || !/^.+@.+\..+$/.test(customerEmail.trim())) {
       setErrorMsg('Please enter a valid email address for your receipt.');
       return;
     }
     if (!customerPhone.trim() || customerPhone.replace(/\D/g, '').length < 7) {
-      setErrorMsg('Please enter a phone number in case we need to reach you.');
+      setErrorMsg('Please enter a valid phone number.');
       return;
     }
-    if (fulfillment === 'delivery' && deliveryAddress.trim().length < 6) {
+    if (fulfillment === 'delivery' && deliveryAddress.trim().length < 5) {
       setErrorMsg('Please enter your local delivery street address.');
       return;
     }
 
-    const orderNum = `TCS-${1040 + Math.floor(Math.random() * 900)}`;
+    const orderNum = `TCS-${1040 + Math.floor(Math.random() * 8900)}`;
     const newOrder: SavedOrder = {
       orderNumber: orderNum,
+      status: 'pending',
       createdAt: new Date().toISOString(),
       fulfillment,
       timeSlot,
@@ -126,10 +140,17 @@ export function CartDrawer({
       total,
     };
 
-    onPlaceOrder(newOrder);
-    setConfirmedOrder(newOrder);
-    setStep('confirmation');
-    setNotes('');
+    try {
+      setSubmitting(true);
+      const saved = await onPlaceOrder(newOrder);
+      setConfirmedOrder(saved);
+      setStep('confirmation');
+      setNotes('');
+    } catch {
+      setErrorMsg('Could not save your order. Please verify your connection and try again.');
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -186,31 +207,30 @@ export function CartDrawer({
                     Your bag is currently empty
                   </p>
                   <p className="text-sm text-[var(--color-ink-muted)] max-w-[260px] mb-6 leading-relaxed">
-                    Browse today’s small-batch specials or everyday loaves to place a pickup or local delivery order.
+                    Browse today’s cheesecakes, brownies, and kunafa specials to place a pickup or delivery order.
                   </p>
                   <button
                     type="button"
                     onClick={onClose}
                     className="px-5 py-2.5 text-sm font-medium text-white bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] rounded-[3px] transition-colors cursor-pointer"
                   >
-                    Browse the Bake
+                    Browse the Menu
                   </button>
-                  {historyCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onOpenHistory();
-                      }}
-                      className="mt-4 text-sm text-[var(--color-ink-muted)] hover:text-[var(--color-ink)] underline underline-offset-4 cursor-pointer"
-                    >
-                      View Past Orders ({historyCount})
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenHistory();
+                    }}
+                    className="mt-4 text-sm text-[var(--color-ink-muted)] hover:text-[var(--color-ink)] underline underline-offset-4 cursor-pointer"
+                  >
+                    {historyCount > 0
+                      ? `View Orders (${historyCount})`
+                      : 'Sign In / View Orders'}
+                  </button>
                 </div>
               ) : (
                 <div className="space-y-6">
-                  {/* Fulfillment segmented control */}
                   <div>
                     <span className="block text-xs font-medium text-[var(--color-ink-muted)] mb-2">
                       Fulfillment
@@ -219,7 +239,7 @@ export function CartDrawer({
                       <button
                         type="button"
                         onClick={() => setFulfillment('pickup')}
-                        className={`py-2 text-sm font-medium rounded-[4px] transition-colors cursor-pointer ${
+                        className={`py-2 text-sm font-medium rounded-[3px] transition-colors cursor-pointer ${
                           fulfillment === 'pickup'
                             ? 'bg-white text-[var(--color-ink)] shadow-xs'
                             : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
@@ -230,7 +250,7 @@ export function CartDrawer({
                       <button
                         type="button"
                         onClick={() => setFulfillment('delivery')}
-                        className={`py-2 text-sm font-medium rounded-[4px] transition-colors cursor-pointer ${
+                        className={`py-2 text-sm font-medium rounded-[3px] transition-colors cursor-pointer ${
                           fulfillment === 'delivery'
                             ? 'bg-white text-[var(--color-ink)] shadow-xs'
                             : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
@@ -242,13 +262,12 @@ export function CartDrawer({
                     {fulfillment === 'delivery' && (
                       <p className="mt-2 text-xs text-[var(--color-ink-muted)] tabular-nums">
                         {qualifiesFreeDelivery
-                          ? 'Free local delivery applied (within 5 miles).'
+                          ? 'Free local delivery applied.'
                           : `Add ${formatINR(remainingForFreeDelivery)} more for free local delivery.`}
                       </p>
                     )}
                   </div>
 
-                  {/* Item list */}
                   <ul className="divide-y divide-[var(--color-line)] border-t border-b border-[var(--color-line)]">
                     {items.map((item) => (
                       <li key={item.cartKey} className="py-4 flex gap-3.5">
@@ -319,7 +338,6 @@ export function CartDrawer({
                     ))}
                   </ul>
 
-                  {/* Time slot selector */}
                   <div>
                     <label
                       htmlFor="pickup-slot"
@@ -347,6 +365,25 @@ export function CartDrawer({
 
           {step === 'checkout' && (
             <form id="bakery-checkout-form" onSubmit={handleSubmit} className="space-y-4">
+              {!user && (
+                <div className="bg-[var(--color-surface)] border border-[var(--color-line)] rounded-[3px] p-4 space-y-3">
+                  <p className="text-xs leading-relaxed text-[var(--color-ink)]">
+                    Sign in with Google so your order is securely saved to your account and sent live to the studio kitchen.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void signInWithGoogle()}
+                    className="w-full inline-flex items-center justify-center gap-2 h-10 text-xs font-medium text-[#f8f7f3] bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] rounded-[3px] transition-colors cursor-pointer"
+                  >
+                    <LogIn className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    <span>Continue with Google</span>
+                  </button>
+                  {authError && (
+                    <p className="text-xs text-[var(--color-danger)]">{authError}</p>
+                  )}
+                </div>
+              )}
+
               <div className="bg-[var(--color-surface)] rounded-[3px] px-4 py-3 text-xs text-[var(--color-ink-muted)] flex items-center justify-between gap-3">
                 <span>
                   {fulfillment === 'pickup' ? 'Counter Pickup' : 'Local Delivery'} · {timeSlot}
@@ -371,9 +408,10 @@ export function CartDrawer({
                   id="customer-name"
                   type="text"
                   required
+                  maxLength={100}
                   value={customerName}
                   onChange={(e) => setCustomerName(e.target.value)}
-                  placeholder="Hannah Miller"
+                  placeholder="Riya Sharma"
                   className="w-full h-11 px-3 text-sm bg-white border border-[var(--color-line)] rounded-[3px] text-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)]/60"
                 />
               </div>
@@ -390,9 +428,10 @@ export function CartDrawer({
                     id="customer-email"
                     type="email"
                     required
+                    maxLength={150}
                     value={customerEmail}
                     onChange={(e) => setCustomerEmail(e.target.value)}
-                    placeholder="hannah@example.com"
+                    placeholder="riya@example.com"
                     className="w-full h-11 px-3 text-sm bg-white border border-[var(--color-line)] rounded-[3px] text-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)]/60"
                   />
                 </div>
@@ -407,9 +446,10 @@ export function CartDrawer({
                     id="customer-phone"
                     type="tel"
                     required
+                    maxLength={25}
                     value={customerPhone}
                     onChange={(e) => setCustomerPhone(e.target.value)}
-                    placeholder="(503) 555-0192"
+                    placeholder="+91 98765 43210"
                     className="w-full h-11 px-3 text-sm bg-white border border-[var(--color-line)] rounded-[3px] text-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)]/60"
                   />
                 </div>
@@ -427,9 +467,10 @@ export function CartDrawer({
                     id="delivery-address"
                     type="text"
                     required
+                    maxLength={240}
                     value={deliveryAddress}
                     onChange={(e) => setDeliveryAddress(e.target.value)}
-                    placeholder="1124 NW Everett St, Apt 4B"
+                    placeholder="House / Flat, Street, Landmark"
                     className="w-full h-11 px-3 text-sm bg-white border border-[var(--color-line)] rounded-[3px] text-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)]/60"
                   />
                 </div>
@@ -460,12 +501,9 @@ export function CartDrawer({
                         : 'border-[var(--color-line)] bg-white text-[var(--color-ink-muted)]'
                     }`}
                   >
-                    Reserve &amp; Tap Card
+                    UPI / Card on Pickup
                   </button>
                 </div>
-                <p className="text-[11px] text-[var(--color-ink-muted)] mt-1.5">
-                  No online prepayment required. We hold your loaves until the end of your window.
-                </p>
               </div>
 
               <div>
@@ -473,14 +511,15 @@ export function CartDrawer({
                   htmlFor="order-notes"
                   className="block text-xs font-medium text-[var(--color-ink)] mb-1.5"
                 >
-                  Baking or Slicing Notes (Optional)
+                  Order or Gift Notes (Optional)
                 </label>
                 <textarea
                   id="order-notes"
                   rows={2}
+                  maxLength={300}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Slice the rye thin, leave gift ribbon on box..."
+                  placeholder="Write happy birthday on the box, extra spoon..."
                   className="w-full px-3 py-2.5 text-sm bg-white border border-[var(--color-line)] rounded-[3px] text-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)]/60 resize-none"
                 />
               </div>
@@ -502,13 +541,13 @@ export function CartDrawer({
                 />
                 <div>
                   <p className="font-mono text-xs text-[var(--color-ink-muted)] mb-1">
-                    Order {confirmedOrder.orderNumber}
+                    Order {confirmedOrder.orderNumber} · Status: Pending
                   </p>
-                  <h3 className="font-display text-2xl font-semibold text-[var(--color-ink)] leading-tight">
-                    We have reserved your bake, {confirmedOrder.customerName.split(' ')[0]}.
+                  <h3 className="font-display text-2xl font-normal text-[var(--color-ink)] leading-tight">
+                    Your order is live in our kitchen, {confirmedOrder.customerName.split(' ')[0]}.
                   </h3>
                   <p className="text-sm text-[var(--color-ink-muted)] mt-2 leading-relaxed">
-                    A summary has been saved to this browser for {confirmedOrder.customerEmail}.
+                    Track live updates anytime under <strong>My Orders</strong>.
                   </p>
                 </div>
               </div>
@@ -540,7 +579,7 @@ export function CartDrawer({
 
               <div>
                 <h4 className="text-xs font-medium text-[var(--color-ink-muted)] mb-2">
-                  Items Reserved
+                  Items Ordered
                 </h4>
                 <ul className="divide-y divide-[var(--color-line)] border-t border-b border-[var(--color-line)] text-sm">
                   {confirmedOrder.items.map((item) => (
@@ -610,10 +649,15 @@ export function CartDrawer({
               </div>
               <button
                 type="submit"
+                disabled={submitting || !user}
                 form="bakery-checkout-form"
-                className="w-full h-12 text-sm font-medium text-white bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] rounded-[3px] transition-colors cursor-pointer tabular-nums"
+                className="w-full h-12 text-sm font-medium text-white bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] disabled:opacity-45 rounded-[3px] transition-colors cursor-pointer disabled:cursor-not-allowed tabular-nums"
               >
-                Place Order · {formatINR(total)}
+                {submitting
+                  ? 'Placing Order...'
+                  : !user
+                    ? 'Sign in above to Place Order'
+                    : `Place Order · ${formatINR(total)}`}
               </button>
             </div>
           )}

@@ -59,8 +59,18 @@ export interface CartItem {
 
 export type FulfillmentMethod = 'pickup' | 'delivery';
 
+export type OrderStatus =
+  | 'pending'
+  | 'preparing'
+  | 'ready'
+  | 'completed'
+  | 'cancelled';
+
 export interface SavedOrder {
+  id?: string;
   orderNumber: string;
+  userId?: string;
+  status: OrderStatus;
   createdAt: string;
   fulfillment: FulfillmentMethod;
   timeSlot: string;
@@ -75,4 +85,23 @@ export interface SavedOrder {
   deliveryFee: number;
   tax: number;
   total: number;
+}
+
+export type StockStatus = 'available' | 'low' | 'out';
+
+export interface InventoryRecord {
+  itemId: string;
+  stock: number;
+  initialStock: number;
+  lowStockThreshold: number;
+  lastOrderId?: string;
+  updatedAt: string;
+  isSynced: boolean;
+}
+
+export interface StaffMember {
+  email: string;
+  name: string;
+  addedBy: string;
+  createdAt: string;
 }

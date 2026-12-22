@@ -1,0 +1,295 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // === Global Hardened Primitives ===
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(ownerId) {
+      return isSignedIn() && request.auth.uid == ownerId;
+    }
+
+    function isValidEmailKey(id) {
+      return id is string && id.size() >= 3 && id.size() <= 150 && id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function isOwnerAdmin() {
+      return isVerified() && request.auth.token.email == 'samantaray.akhilesh@gmail.com';
+    }
+
+    function isAdmin() {
+      return isOwnerAdmin() || (
+        isVerified() && (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+          (
+            request.auth.token.email is string &&
+            exists(/databases/$(database)/documents/staffEmails/$(request.auth.token.email.lower()))
+          )
+        )
+      );
+    }
+
+    function isAllowedCategory(cat) {
+      return cat in [
+        'No Bake Cheesecake',
+        'Burnt Basque',
+        'Brownies',
+        'Tiramisu',
+        'Tres Leches',
+        'Cookie Tins',
+        'Arabian Kunafa',
+        'Add-Ons'
+      ];
+    }
+
+    function isValidOrderStatus(status) {
+      return status in ['pending', 'preparing', 'ready', 'completed', 'cancelled'];
+    }
+
+    // === Entity Validation Blueprints ===
+    function isValidMenuItem(data, isCreate) {
+      let requiredKeys = [
+        'name', 'category', 'price', 'shortDescription', 'description',
+        'ingredients', 'allergens', 'dietary', 'bakeTime', 'isDailySpecial',
+        'createdBy', 'createdAt', 'updatedAt'
+      ];
+      let allowedKeys = [
+        'name', 'category', 'price', 'weight', 'shortDescription', 'description',
+        'image', 'ingredients', 'allergens', 'dietary', 'bakeTime',
+        'isDailySpecial', 'batchLimit', 'createdBy', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.category is string && isAllowedCategory(data.category)
+        && data.price is number && data.price > 0 && data.price <= 100000
+        && (!('weight' in data) || (data.weight is string && data.weight.size() <= 60))
+        && data.shortDescription is string && data.shortDescription.size() >= 1 && data.shortDescription.size() <= 220
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 800
+        && (!('image' in data) || (data.image is string && data.image.size() <= 500 && data.image.matches('^https://.+$')))
+        && data.ingredients is list && data.ingredients.size() <= 20
+        && (data.ingredients.size() == 0 || data.ingredients[0] is string)
+        && data.allergens is list && data.allergens.size() <= 10
+        && (data.allergens.size() == 0 || data.allergens[0] is string)
+        && data.dietary is list && data.dietary.size() <= 5
+        && (data.dietary.size() == 0 || data.dietary[0] is string)
+        && data.bakeTime is string && data.bakeTime.size() >= 1 && data.bakeTime.size() <= 40
+        && data.isDailySpecial is bool
+        && (!('batchLimit' in data) || (data.batchLimit is number && data.batchLimit >= 1 && data.batchLimit <= 500))
+        && data.createdBy is string && isValidId(data.createdBy)
+        && (!isCreate || data.createdBy == request.auth.uid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data, isCreate) {
+      let requiredKeys = [
+        'orderNumber', 'userId', 'status', 'fulfillment', 'timeSlot',
+        'customerName', 'customerEmail', 'customerPhone', 'paymentMethod',
+        'items', 'subtotal', 'deliveryFee', 'tax', 'total',
+        'createdAt', 'updatedAt'
+      ];
+      let allowedKeys = [
+        'orderNumber', 'userId', 'status', 'fulfillment', 'timeSlot',
+        'customerName', 'customerEmail', 'customerPhone', 'deliveryAddress',
+        'notes', 'paymentMethod', 'items', 'subtotal', 'deliveryFee', 'tax',
+        'total', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.orderNumber is string && data.orderNumber.size() >= 4 && data.orderNumber.size() <= 24 && data.orderNumber.matches('^TCS-[0-9]{4,8}$')
+        && data.userId is string && isValidId(data.userId)
+        && (!isCreate || data.userId == request.auth.uid)
+        && data.status is string && isValidOrderStatus(data.status)
+        && data.fulfillment in ['pickup', 'delivery']
+        && data.timeSlot is string && data.timeSlot.size() >= 1 && data.timeSlot.size() <= 80
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100
+        && data.customerEmail is string && data.customerEmail.size() >= 3 && data.customerEmail.size() <= 150 && data.customerEmail.matches('^.+@.+\\..+$')
+        && data.customerPhone is string && data.customerPhone.size() >= 7 && data.customerPhone.size() <= 25
+        && (!('deliveryAddress' in data) || (data.deliveryAddress is string && data.deliveryAddress.size() <= 240))
+        && (data.fulfillment != 'delivery' || ('deliveryAddress' in data && data.deliveryAddress.size() >= 5))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && data.paymentMethod in ['pay_at_counter', 'card_on_pickup']
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 30
+        && data.items[0] is map
+        && data.subtotal is number && data.subtotal > 0 && data.subtotal <= 500000
+        && data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 5000
+        && data.tax is number && data.tax >= 0 && data.tax <= 100000
+        && data.total is number && data.total > 0 && data.total <= 605000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // === /admins/{userId} ===
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list, create, update, delete: if false;
+    }
+
+    // === /menuItems/{itemId} ===
+    match /menuItems/{itemId} {
+      // Public storefront catalog (non-PII)
+      allow get: if isValidId(itemId);
+      allow list: if true;
+
+      allow create: if isVerified()
+        && isValidId(itemId)
+        && isValidMenuItem(incoming(), true)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isVerified()
+        && isValidId(itemId)
+        && isValidMenuItem(incoming(), false)
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'category', 'price', 'weight', 'shortDescription', 'description',
+          'image', 'ingredients', 'allergens', 'dietary', 'bakeTime',
+          'isDailySpecial', 'batchLimit', 'updatedAt'
+        ])
+        && isAdmin();
+
+      allow delete: if isVerified()
+        && isValidId(itemId)
+        && isAdmin();
+    }
+
+    // === /orders/{orderId} ===
+    match /orders/{orderId} {
+      // Strict PII Isolation: only owning customer or verified admin
+      allow get: if isValidId(orderId) && isVerified() && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
+
+      // Query Enforcer: client must filter by own userId unless verified admin
+      allow list: if isVerified() && (
+        resource.data.userId == request.auth.uid || isAdmin()
+      );
+
+      allow create: if isVerified()
+        && isValidId(orderId)
+        && isValidOrder(incoming(), true)
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(orderId)
+        && isValidOrder(incoming(), false)
+        && incoming().userId == existing().userId
+        && incoming().orderNumber == existing().orderNumber
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Admin updates fulfillment status
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && isAdmin()
+          ) ||
+          // Action 2: Customer cancels own pending order
+          (
+            existing().userId == request.auth.uid
+            && existing().status == 'pending'
+            && incoming().status == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerified()
+        && isValidId(orderId)
+        && isAdmin();
+    }
+
+    function isValidInventory(data) {
+      let requiredKeys = ['stock', 'initialStock', 'lowStockThreshold', 'updatedAt'];
+      let allowedKeys = ['stock', 'initialStock', 'lowStockThreshold', 'lastOrderId', 'updatedAt'];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.stock is number && data.stock >= 0 && data.stock <= 10000
+        && data.initialStock is number && data.initialStock >= 1 && data.initialStock <= 10000
+        && data.lowStockThreshold is number && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 500
+        && (!('lastOrderId' in data) || (data.lastOrderId is string && isValidId(data.lastOrderId)))
+        && data.updatedAt is timestamp;
+    }
+
+    // === /inventory/{itemId} ===
+    match /inventory/{itemId} {
+      // Strictly staff-only: only verified admins can view or manage inventory
+      allow get: if isVerified() && isValidId(itemId) && isAdmin();
+      allow list: if isVerified() && isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(itemId)
+        && isValidInventory(incoming())
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isVerified()
+        && isValidId(itemId)
+        && isValidInventory(incoming())
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow delete: if isVerified()
+        && isValidId(itemId)
+        && isAdmin();
+    }
+
+    function isValidStaffMember(data, staffEmail) {
+      let requiredKeys = ['email', 'name', 'addedBy', 'createdAt'];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(requiredKeys)
+        && data.email is string && data.email == staffEmail && isValidEmailKey(data.email)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.addedBy is string && data.addedBy == request.auth.uid && isValidId(data.addedBy)
+        && data.createdAt is timestamp;
+    }
+
+    // === /staffEmails/{staffEmail} ===
+    match /staffEmails/{staffEmail} {
+      // Allow owner to check any entry, or a verified user to check their own email doc on sign-in
+      allow get: if isValidEmailKey(staffEmail) && isVerified() && (
+        isOwnerAdmin() ||
+        (request.auth.token.email is string && request.auth.token.email.lower() == staffEmail)
+      );
+
+      // Only the studio owner can list or modify the staff roster
+      allow list: if isOwnerAdmin();
+
+      allow create: if isOwnerAdmin()
+        && isValidEmailKey(staffEmail)
+        && isValidStaffMember(incoming(), staffEmail)
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isOwnerAdmin() && isValidEmailKey(staffEmail);
+    }
+  }
+}

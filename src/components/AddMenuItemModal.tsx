@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
-import { ImagePlus, Trash2, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { BakeryItem, MenuCategory } from '../types/bakery';
 
 interface AddMenuItemModalProps {
   isOpen: boolean;
   todayWeekday: string;
   onClose: () => void;
-  onSaveItem: (item: BakeryItem) => void;
+  onSaveItem: (item: BakeryItem) => Promise<void>;
 }
 
 const CATEGORY_OPTIONS: MenuCategory[] = [
@@ -36,7 +36,7 @@ export function AddMenuItemModal({
   const [category, setCategory] = useState<MenuCategory>('No Bake Cheesecake');
   const [priceInput, setPriceInput] = useState('');
   const [weight, setWeight] = useState('');
-  const [bakeTime, setBakeTime] = useState('9:00 AM');
+  const [bakeTime, setBakeTime] = useState('11:30 AM');
   const [shortDescription, setShortDescription] = useState('');
   const [description, setDescription] = useState('');
   const [ingredientsInput, setIngredientsInput] = useState('');
@@ -44,9 +44,10 @@ export function AddMenuItemModal({
   const [dietary, setDietary] = useState<('Vegetarian' | 'Vegan' | 'Dairy-Free')[]>([
     'Vegetarian',
   ]);
-  const [imageDataUrl, setImageDataUrl] = useState<string | undefined>(undefined);
+  const [imageUrl, setImageUrl] = useState('');
   const [isDailySpecial, setIsDailySpecial] = useState(false);
   const [batchLimitInput, setBatchLimitInput] = useState('12');
+  const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -70,13 +71,13 @@ export function AddMenuItemModal({
     setCategory('No Bake Cheesecake');
     setPriceInput('');
     setWeight('');
-    setBakeTime('9:00 AM');
+    setBakeTime('11:30 AM');
     setShortDescription('');
     setDescription('');
     setIngredientsInput('');
     setAllergensInput('');
     setDietary(['Vegetarian']);
-    setImageDataUrl(undefined);
+    setImageUrl('');
     setIsDailySpecial(false);
     setBatchLimitInput('12');
     setErrorMsg(null);
@@ -88,48 +89,36 @@ export function AddMenuItemModal({
     );
   }
 
-  function handleImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 2 * 1024 * 1024) {
-      setErrorMsg('Please choose an image smaller than 2 MB.');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setImageDataUrl(reader.result);
-        setErrorMsg(null);
-      }
-    };
-    reader.readAsDataURL(file);
-  }
-
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setErrorMsg(null);
 
     const trimmedName = name.trim();
     const numericPrice = Number(priceInput);
     const trimmedShort = shortDescription.trim();
+    const trimmedUrl = imageUrl.trim();
 
-    if (!trimmedName) {
-      setErrorMsg('Please enter an item name.');
+    if (!trimmedName || trimmedName.length > 100) {
+      setErrorMsg('Please enter an item name (max 100 characters).');
       return;
     }
-    if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
-      setErrorMsg('Please enter a valid price in rupees (₹).');
+    if (!Number.isFinite(numericPrice) || numericPrice <= 0 || numericPrice > 100000) {
+      setErrorMsg('Please enter a valid price in rupees (₹1 – ₹1,00,000).');
       return;
     }
-    if (!trimmedShort) {
-      setErrorMsg('Please add a short tasting description.');
+    if (!trimmedShort || trimmedShort.length > 220) {
+      setErrorMsg('Please add a short tasting description (max 220 characters).');
+      return;
+    }
+    if (trimmedUrl && !/^https:\/\/.+/.test(trimmedUrl)) {
+      setErrorMsg('Image URL must start with https:// (or leave blank).');
       return;
     }
 
     const parsedBatch = isDailySpecial ? Number(batchLimitInput) : undefined;
     const batchLimit =
       isDailySpecial && Number.isFinite(parsedBatch) && (parsedBatch ?? 0) > 0
-        ? Math.floor(parsedBatch!)
+        ? Math.min(500, Math.floor(parsedBatch!))
         : isDailySpecial
           ? 12
           : undefined;
@@ -137,41 +126,52 @@ export function AddMenuItemModal({
     const ingredients = ingredientsInput
       .split(',')
       .map((s) => s.trim())
-      .filter(Boolean);
+      .filter(Boolean)
+      .slice(0, 20);
     const allergens = allergensInput
       .split(',')
       .map((s) => s.trim())
-      .filter(Boolean);
+      .filter(Boolean)
+      .slice(0, 10);
 
     const newItem: BakeryItem = {
       id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: trimmedName,
       category,
       price: Math.round(numericPrice * 100) / 100,
-      weight: weight.trim() || undefined,
+      weight: weight.trim().slice(0, 60) || undefined,
       shortDescription: trimmedShort,
-      description: description.trim() || trimmedShort,
-      image: imageDataUrl,
+      description: (description.trim() || trimmedShort).slice(0, 800),
+      image: trimmedUrl || undefined,
       imageAlt: trimmedName,
-      ingredients: ingredients.length > 0 ? ingredients : ['Baked fresh in-house daily'],
+      ingredients: ingredients.length > 0 ? ingredients : ['Crafted fresh in-house daily'],
       allergens,
       dietary,
-      bakeTime: bakeTime.trim() || '9:00 AM',
+      bakeTime: bakeTime.trim().slice(0, 40) || '11:30 AM',
       isDailySpecial,
       batchLimit,
       isCustom: true,
       variants: [
         {
           id: 'standard',
-          label: weight.trim() ? weight.trim() : 'Standard',
+          label: weight.trim() ? weight.trim().slice(0, 60) : 'Standard',
           priceDelta: 0,
         },
       ],
     };
 
-    onSaveItem(newItem);
-    resetForm();
-    onClose();
+    try {
+      setSubmitting(true);
+      await onSaveItem(newItem);
+      resetForm();
+      onClose();
+    } catch {
+      setErrorMsg(
+        'Could not save item to database. Make sure you are signed in as the studio admin.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -220,9 +220,10 @@ export function AddMenuItemModal({
                 id="new-item-name"
                 type="text"
                 required
+                maxLength={100}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Basque Burnt Cheesecake"
+                placeholder="Matcha Burnt Basque"
                 className="w-full h-11 px-3 text-sm bg-white border border-[var(--color-line)] rounded-[3px] text-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)]/60"
               />
             </div>
@@ -242,11 +243,12 @@ export function AddMenuItemModal({
                   id="new-item-price"
                   type="number"
                   min="1"
+                  max="100000"
                   step="any"
                   required
                   value={priceInput}
                   onChange={(e) => setPriceInput(e.target.value)}
-                  placeholder="320"
+                  placeholder="229"
                   className="w-full h-11 pl-7 pr-3 text-sm bg-white border border-[var(--color-line)] rounded-[3px] text-[var(--color-ink)] tabular-nums placeholder:text-[var(--color-ink-muted)]/60"
                 />
               </div>
@@ -285,9 +287,10 @@ export function AddMenuItemModal({
               <input
                 id="new-item-weight"
                 type="text"
+                maxLength={60}
                 value={weight}
                 onChange={(e) => setWeight(e.target.value)}
-                placeholder="150 g slice"
+                placeholder="Single Slice"
                 className="w-full h-11 px-3 text-sm bg-white border border-[var(--color-line)] rounded-[3px] text-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)]/60"
               />
             </div>
@@ -302,9 +305,10 @@ export function AddMenuItemModal({
               <input
                 id="new-item-time"
                 type="text"
+                maxLength={40}
                 value={bakeTime}
                 onChange={(e) => setBakeTime(e.target.value)}
-                placeholder="9:00 AM"
+                placeholder="11:30 AM"
                 className="w-full h-11 px-3 text-sm bg-white border border-[var(--color-line)] rounded-[3px] text-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)]/60"
               />
             </div>
@@ -321,9 +325,10 @@ export function AddMenuItemModal({
               id="new-item-short"
               type="text"
               required
+              maxLength={220}
               value={shortDescription}
               onChange={(e) => setShortDescription(e.target.value)}
-              placeholder="Caramelized crust with a velvety vanilla bean center."
+              placeholder="Caramelized crust with a velvety ceremonial matcha center."
               className="w-full h-11 px-3 text-sm bg-white border border-[var(--color-line)] rounded-[3px] text-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)]/60"
             />
           </div>
@@ -338,6 +343,7 @@ export function AddMenuItemModal({
             <textarea
               id="new-item-desc"
               rows={2}
+              maxLength={800}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Longer story or tasting notes shown when customers click this item..."
@@ -358,7 +364,7 @@ export function AddMenuItemModal({
                 type="text"
                 value={ingredientsInput}
                 onChange={(e) => setIngredientsInput(e.target.value)}
-                placeholder="Cream cheese, cream, vanilla, sugar"
+                placeholder="Cream cheese, cream, matcha, sugar"
                 className="w-full h-11 px-3 text-sm bg-white border border-[var(--color-line)] rounded-[3px] text-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)]/60"
               />
             </div>
@@ -375,7 +381,7 @@ export function AddMenuItemModal({
                 type="text"
                 value={allergensInput}
                 onChange={(e) => setAllergensInput(e.target.value)}
-                placeholder="Dairy, Eggs"
+                placeholder="Dairy, Wheat"
                 className="w-full h-11 px-3 text-sm bg-white border border-[var(--color-line)] rounded-[3px] text-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)]/60"
               />
             </div>
@@ -410,7 +416,6 @@ export function AddMenuItemModal({
             </div>
           </div>
 
-          {/* Feature as daily special */}
           <div className="border-t border-[var(--color-line)] pt-4 space-y-3">
             <label className="flex items-center gap-2.5 text-sm text-[var(--color-ink)] cursor-pointer">
               <input
@@ -434,7 +439,7 @@ export function AddMenuItemModal({
                   id="new-item-batch"
                   type="number"
                   min="1"
-                  max="200"
+                  max="500"
                   value={batchLimitInput}
                   onChange={(e) => setBatchLimitInput(e.target.value)}
                   className="w-28 h-9 px-3 text-sm bg-white border border-[var(--color-line)] rounded-[3px] tabular-nums"
@@ -443,39 +448,22 @@ export function AddMenuItemModal({
             )}
           </div>
 
-          {/* Optional photo upload */}
           <div className="border-t border-[var(--color-line)] pt-4">
-            <span className="block text-xs font-medium text-[var(--color-ink)] mb-2">
-              Photo (Optional)
-            </span>
-            {imageDataUrl ? (
-              <div className="flex items-center gap-4">
-                <img
-                  src={imageDataUrl}
-                  alt="Preview"
-                  className="w-20 h-16 object-cover rounded-[3px] border border-[var(--color-line)]"
-                />
-                <button
-                  type="button"
-                  onClick={() => setImageDataUrl(undefined)}
-                  className="inline-flex items-center gap-1.5 text-xs text-[var(--color-danger)] hover:underline cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
-                  <span>Remove photo</span>
-                </button>
-              </div>
-            ) : (
-              <label className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-[var(--color-ink)] bg-white border border-dashed border-[var(--color-line-strong)] hover:border-[var(--color-accent)] rounded-[3px] cursor-pointer transition-colors">
-                <ImagePlus className="w-4 h-4 text-[var(--color-ink-muted)]" strokeWidth={1.75} />
-                <span>Upload image (max 2 MB)</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={handleImageUpload}
-                  className="sr-only"
-                />
-              </label>
-            )}
+            <label
+              htmlFor="new-item-image-url"
+              className="block text-xs font-medium text-[var(--color-ink)] mb-1.5"
+            >
+              Image URL (Optional, HTTPS)
+            </label>
+            <input
+              id="new-item-image-url"
+              type="url"
+              maxLength={500}
+              value={imageUrl}
+              onChange={(e) => setImageUrl(e.target.value)}
+              placeholder="https://example.com/cheesecake.jpg"
+              className="w-full h-11 px-3 text-sm bg-white border border-[var(--color-line)] rounded-[3px] text-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)]/60"
+            />
           </div>
 
           {errorMsg && (
@@ -495,10 +483,11 @@ export function AddMenuItemModal({
           </button>
           <button
             type="submit"
+            disabled={submitting}
             form="add-menu-item-form"
-            className="px-5 py-2.5 text-[13px] font-medium text-[#f8f7f3] bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] rounded-[3px] transition-colors cursor-pointer"
+            className="px-5 py-2.5 text-[13px] font-medium text-[#f8f7f3] bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] disabled:opacity-50 rounded-[3px] transition-colors cursor-pointer"
           >
-            Save to Menu
+            {submitting ? 'Saving...' : 'Save to Studio Menu'}
           </button>
         </div>
       </div>
