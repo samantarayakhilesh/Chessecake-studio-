@@ -1,0 +1,6 @@
+{
+  "name": "Alder & Rye Bakery",
+  "description": "Neighborhood sourdough bakery featuring rotating daily specials, laminated pastries, and online ordering for pickup or local delivery.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
